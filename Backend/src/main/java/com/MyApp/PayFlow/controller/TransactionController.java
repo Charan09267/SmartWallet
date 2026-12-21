@@ -1,5 +1,6 @@
 package com.MyApp.PayFlow.controller;
 
+import com.MyApp.PayFlow.dto.TransactionStatusDto;
 import com.MyApp.PayFlow.dto.response.ScheduledPaymentDto;
 import com.MyApp.PayFlow.dto.response.TransactinoHistoryDto;
 import com.MyApp.PayFlow.entity.TransactionEntity;
@@ -31,20 +32,12 @@ public class TransactionController {
      * @return transaction ID, status, and amount
      */
     @GetMapping("/{id}")
-    public ResponseEntity<Map<String, Object>> getTransactionStatus(
+    public ResponseEntity<TransactionStatusDto> getTransactionStatus(
             @PathVariable UUID id) {
 
-        // Retrieve the transaction or fail if the ID does not exist.
-        TransactionEntity tx = transactionRepo.findById(id)
-                .orElseThrow(() ->
-                        new RuntimeException("Transaction not found"));
-
-        Map<String, Object> response = new HashMap<>();
-        response.put("transactionId", tx.getId());
-        response.put("status", tx.getStatus());
-        response.put("amount", tx.getAmount());
-
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(
+                historyService.getTransactionStatus(id)
+        );
     }
 
     /**

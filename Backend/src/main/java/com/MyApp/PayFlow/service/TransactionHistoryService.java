@@ -1,6 +1,7 @@
 
 package com.MyApp.PayFlow.service;
 
+import com.MyApp.PayFlow.dto.TransactionStatusDto;
 import com.MyApp.PayFlow.dto.response.ScheduledPaymentDto;
 import com.MyApp.PayFlow.dto.response.TransactinoHistoryDto;
 import com.MyApp.PayFlow.entity.ScheduledPaymentEntity;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -240,4 +242,25 @@ public class TransactionHistoryService {
                     "dateFrom cannot be after dateTo");
         }
     }
+
+    public TransactionStatusDto getTransactionStatus(UUID id) {
+
+    String email = getAuthenticatedEmail();
+
+    UserEntity user = userRepo.findByEmail(email)
+            .orElseThrow(() ->
+                    new EntityNotFoundException("User not found"));
+
+    TransactionEntity transaction =
+            transactionRepo.findByIdAndUser(id, user)
+                    .orElseThrow(() ->
+                            new EntityNotFoundException(
+                                    "Transaction not found"));
+
+    return new TransactionStatusDto(
+            transaction.getId(),
+            transaction.getStatus().name(),
+            transaction.getAmount()
+    );
+}
 }

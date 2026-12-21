@@ -30,5 +30,10 @@ public interface TransactionRepo extends JpaRepository<TransactionEntity , UUID>
             Pageable pageable
     );
 
+    Optional<TransactionEntity> findByIdAndUser(
+        UUID id,
+        UserEntity user
+        );
+
 
 }
