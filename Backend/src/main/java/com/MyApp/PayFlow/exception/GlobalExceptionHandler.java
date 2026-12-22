@@ -1,6 +1,7 @@
 package com.MyApp.PayFlow.exception;
 
 
+import com.MyApp.PayFlow.exception.custom.IdempotencyConflictException;
 import com.MyApp.PayFlow.exception.custom.InvalidRequestException;
 import com.MyApp.PayFlow.exception.custom.ResourceNotFoundException;
 import com.MyApp.PayFlow.exception.custom.UnauthorizedAccessException;
@@ -12,6 +13,8 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -99,6 +102,22 @@ public class GlobalExceptionHandler {
                 "An unexpected error occurred",
                 request
         );
+    }
+
+    @ExceptionHandler(IdempotencyConflictException.class)
+    public ResponseEntity<Map<String, Object>> handleIdempotencyConflict(
+            IdempotencyConflictException ex,
+            HttpServletRequest request
+    ) {
+        Map<String, Object> response = new HashMap<>();
+
+        response.put("error", "Conflict");
+        response.put("message", ex.getMessage());
+        response.put("path", request.getRequestURI());
+        response.put("status", 409);
+        response.put("timestamp", LocalDateTime.now());
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
     }
 }
 

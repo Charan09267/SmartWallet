@@ -8,6 +8,7 @@ import com.MyApp.PayFlow.entity.WalletEntity;
 import com.MyApp.PayFlow.entity.enums.TransactionStatus;
 import com.MyApp.PayFlow.entity.enums.TransactionType;
 import com.MyApp.PayFlow.events.PaymentEvent;
+import com.MyApp.PayFlow.exception.custom.IdempotencyConflictException;
 import com.MyApp.PayFlow.repo.TransactionRepo;
 import com.MyApp.PayFlow.repo.UserRepository;
 import com.MyApp.PayFlow.repo.WalletRepo;
@@ -76,17 +77,22 @@ public class WalletService {
     public TransactionEntity addMoney(
             String email,
             BigDecimal amount,
-            String idempotencyKey) {
-
+            String idempotencyKey
+    ) {
         validateAmount(amount);
         validateIdempotencyKey(idempotencyKey);
+
+        idempotencyKey = idempotencyKey.trim();
 
         UserEntity user = userRepository.findByEmail(email)
                 .orElseThrow(() ->
                         new EntityNotFoundException("User not found"));
 
-        // Return the original transaction when this request was
-        // already processed using the same idempotency key.
+        // Acquire wallet lock before checking the idempotency key.
+        WalletEntity wallet = walletRepo.findByUserIdForUpdate(user.getId())
+                .orElseThrow(() ->
+                        new EntityNotFoundException("Wallet not found"));
+
         Optional<TransactionEntity> existing =
                 transactionRepo.findByIdempotencyKeyAndUserAndType(
                         idempotencyKey,
@@ -95,15 +101,19 @@ public class WalletService {
                 );
 
         if (existing.isPresent()) {
-            return existing.get();
+            TransactionEntity transaction = existing.get();
+
+            // BigDecimal.compareTo ignores differences in decimal scale.
+            if (transaction.getAmount().compareTo(amount) != 0) {
+                throw new IdempotencyConflictException(
+                        "Idempotency key was already used with a different amount."
+                );
+            }
+
+            return transaction;
         }
 
-        WalletEntity wallet = walletRepo.findByUserId(user.getId())
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Wallet not found"));
-
         TransactionEntity transaction = new TransactionEntity();
-
         transaction.setUser(user);
         transaction.setWallet(wallet);
         transaction.setAmount(amount);
@@ -112,15 +122,13 @@ public class WalletService {
         transaction.setReferenceType("ADD_MONEY");
         transaction.setIdempotencyKey(idempotencyKey);
 
-        // Persist the transaction before publishing its event.
         transactionRepo.save(transaction);
 
-        // The event listener should process this event AFTER_COMMIT.
-        // This prevents it from processing an uncommitted transaction.
         publisher.publishEvent(new PaymentEvent(transaction.getId()));
 
         return transaction;
     }
+
 
     /**
      * Transfers money atomically between two wallets.
@@ -149,6 +157,8 @@ public class WalletService {
         validateAmount(amount);
         validateIdempotencyKey(idempotencyKey);
 
+        idempotencyKey = idempotencyKey.trim();
+
         if (senderEmail == null || receiverEmail == null) {
             throw new IllegalArgumentException(
                     "Sender and receiver emails are required");
@@ -167,7 +177,39 @@ public class WalletService {
                 .orElseThrow(() ->
                         new EntityNotFoundException("Receiver not found"));
 
-        // Check whether this sender has already initiated the transfer.
+        /*
+         * Lock both wallets in a consistent order.
+         * This reduces deadlocks when two users transfer
+         * money to each other simultaneously.
+         */
+        UUID firstUserId;
+        UUID secondUserId;
+
+        if (sender.getId().compareTo(receiver.getId()) < 0) {
+            firstUserId = sender.getId();
+            secondUserId = receiver.getId();
+        } else {
+            firstUserId = receiver.getId();
+            secondUserId = sender.getId();
+        }
+
+        WalletEntity firstWallet = walletRepo.findByUserIdForUpdate(firstUserId)
+                .orElseThrow(() ->
+                        new EntityNotFoundException("Wallet not found"));
+
+        WalletEntity secondWallet = walletRepo.findByUserIdForUpdate(secondUserId)
+                .orElseThrow(() ->
+                        new EntityNotFoundException("Wallet not found"));
+
+        WalletEntity senderWallet =
+                firstWallet.getUser().getId().equals(sender.getId())
+                        ? firstWallet : secondWallet;
+
+        WalletEntity receiverWallet =
+                firstWallet.getUser().getId().equals(receiver.getId())
+                        ? firstWallet : secondWallet;
+
+        // Check for an existing transfer.
         Optional<TransactionEntity> existing =
                 transactionRepo.findByIdempotencyKeyAndUserAndType(
                         idempotencyKey,
@@ -176,34 +218,40 @@ public class WalletService {
                 );
 
         if (existing.isPresent()) {
-            return existing.get();
+
+            TransactionEntity transaction = existing.get();
+
+            boolean sameAmount =
+                    transaction.getAmount().compareTo(amount) == 0;
+
+            boolean sameReceiver =
+                    receiver.getId().equals(transaction.getReferenceId());
+
+            boolean sameOperation =
+                    "WALLET_TRANSFER".equals(transaction.getReferenceType());
+
+            if (!sameAmount || !sameReceiver || !sameOperation) {
+                throw new IdempotencyConflictException(
+                        "Idempotency key was already used with a different transfer request."
+                );
+            }
+
+            return transaction;
         }
 
-        WalletEntity senderWallet = walletRepo.findByUserId(sender.getId())
-                .orElseThrow(() ->
-                        new EntityNotFoundException(
-                                "Sender wallet not found"));
-
-        WalletEntity receiverWallet =
-                walletRepo.findByUserId(receiver.getId())
-                        .orElseThrow(() ->
-                                new EntityNotFoundException(
-                                        "Receiver wallet not found"));
-
-        // A direct transfer is valid only when both wallets use
-        // the same currency. Currency conversion requires a separate flow.
+        // Validate currencies.
         if (!senderWallet.getCurrency()
                 .equals(receiverWallet.getCurrency())) {
             throw new IllegalArgumentException(
                     "Wallet currencies do not match");
         }
 
-        // Ensure the sender has enough funds before recording the debit.
+        // Validate sender balance.
         if (senderWallet.getBalance().compareTo(amount) < 0) {
             throw new IllegalStateException("Insufficient balance");
         }
 
-        // Create the sender's debit transaction.
+        // Create debit transaction.
         TransactionEntity senderTx = new TransactionEntity();
 
         senderTx.setUser(sender);
@@ -215,18 +263,9 @@ public class WalletService {
         senderTx.setReferenceId(receiver.getId());
         senderTx.setIdempotencyKey(idempotencyKey);
 
-        /*
-         * Flush exposes database constraint violations immediately.
-         * Do not catch every DataIntegrityViolationException here:
-         * unrelated constraint failures must not be mistaken for
-         * successful duplicate requests.
-         *
-         * Concurrent duplicate requests require database-enforced
-         * uniqueness and deliberate conflict handling.
-         */
         transactionRepo.saveAndFlush(senderTx);
 
-        // Update both balances within the same transaction.
+        // Update balances.
         senderWallet.setBalance(
                 senderWallet.getBalance().subtract(amount));
 
@@ -236,11 +275,11 @@ public class WalletService {
         walletRepo.save(senderWallet);
         walletRepo.save(receiverWallet);
 
-        // Mark the sender's debit as completed.
+        // Complete debit transaction.
         senderTx.setStatus(TransactionStatus.COMPLETED);
         transactionRepo.save(senderTx);
 
-        // Record the matching credit in the receiver's transaction history.
+        // Create receiver credit transaction.
         TransactionEntity receiverTx = new TransactionEntity();
 
         receiverTx.setUser(receiver);
@@ -258,7 +297,6 @@ public class WalletService {
 
         return senderTx;
     }
-
     /**
      * Handles a transfer after all configured optimistic-lock retries fail.
      *
