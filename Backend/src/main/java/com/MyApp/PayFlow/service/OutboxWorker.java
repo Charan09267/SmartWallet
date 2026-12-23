@@ -22,8 +22,6 @@ public class OutboxWorker {
     @Scheduled(fixedDelay = 5000)
     public void processOutboxEvents() {
 
-        log.info("Outbox worker started.");
-
         for (int i = 0; i < BATCH_SIZE; i++) {
 
             Optional<UUID> claimedEvent =
@@ -41,7 +39,7 @@ public class OutboxWorker {
             } catch (Exception exception) {
 
                 log.error(
-                        "Payment processing failed. eventId={}",
+                        "Failed to process outbox event: {}",
                         eventId,
                         exception
                 );
@@ -55,14 +53,12 @@ public class OutboxWorker {
                 } catch (Exception failureException) {
 
                     log.error(
-                            "Could not record outbox failure. eventId={}",
+                            "Failed to record failure for event: {}",
                             eventId,
                             failureException
                     );
                 }
             }
         }
-
-        log.info("Outbox worker finished.");
     }
 }

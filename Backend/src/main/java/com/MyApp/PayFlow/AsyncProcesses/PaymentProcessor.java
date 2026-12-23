@@ -33,11 +33,10 @@ public class PaymentProcessor {
         OutboxEventEntity event = outboxRepository
                 .findByIdForUpdate(eventId)
                 .orElseThrow(() ->
-                        new EntityNotFoundException("Outbox event not found"));
+                        new EntityNotFoundException("Outbox event not found")
+                );
 
-        // Prevent duplicate processing.
         if (event.getStatus() == OutboxStatus.PROCESSED) {
-            log.info("Event already processed. eventId={}", eventId);
             return;
         }
 
@@ -47,58 +46,48 @@ public class PaymentProcessor {
 
         TransactionEntity transaction = event.getTransaction();
 
-        // Defensive check for an already-completed transaction.
+        // Idempotency safeguard.
         if (transaction.getStatus() == TransactionStatus.COMPLETED) {
             event.setStatus(OutboxStatus.PROCESSED);
             event.setProcessedAt(Instant.now());
             event.setLockedUntil(null);
-            outboxRepository.save(event);
             return;
         }
 
         if (transaction.getStatus() != TransactionStatus.PROCESSING) {
             throw new IllegalStateException(
-                    "Transaction is not eligible for processing: "
-                            + transaction.getId()
+                    "Transaction is not in PROCESSING state"
             );
         }
 
-        // Only process top-up events through this processor.
         if (!"WALLET_TOPUP".equals(event.getEventType())
                 || !"ADD_MONEY".equals(transaction.getReferenceType())) {
-            throw new IllegalStateException(
-                    "Invalid top-up event: " + eventId
-            );
+            throw new IllegalStateException("Invalid top-up event");
         }
 
-        // Lock the wallet before modifying its balance.
         WalletEntity wallet = walletRepo
                 .findByUserIdForUpdate(transaction.getUser().getId())
                 .orElseThrow(() ->
-                        new EntityNotFoundException("Wallet not found"));
+                        new EntityNotFoundException("Wallet not found")
+                );
 
+        // Credit wallet.
         wallet.setBalance(
                 wallet.getBalance().add(transaction.getAmount())
         );
 
         walletRepo.save(wallet);
 
-        // Complete the financial transaction.
+        // Update transaction.
         transaction.setStatus(TransactionStatus.COMPLETED);
         transactionRepo.save(transaction);
 
-        // Complete the outbox event.
+        // Mark outbox event as completed.
         event.setStatus(OutboxStatus.PROCESSED);
         event.setProcessedAt(Instant.now());
         event.setLockedUntil(null);
         event.setLastError(null);
 
         outboxRepository.save(event);
-
-        log.info(
-                "Top-up completed successfully. transactionId={}, eventId={}",
-                transaction.getId(),
-                eventId
-        );
     }
 }
