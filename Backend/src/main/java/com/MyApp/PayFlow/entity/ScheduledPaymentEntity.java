@@ -4,15 +4,15 @@ package com.MyApp.PayFlow.entity;
 import com.MyApp.PayFlow.entity.enums.ScheduleType;
 import com.MyApp.PayFlow.entity.enums.ScheduledPaymentStatus;
 import jakarta.persistence.*;
-import lombok.Builder;
-import lombok.Getter;
-import lombok.Setter;
+import lombok.*;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
 @Builder
+@NoArgsConstructor
+@AllArgsConstructor
 @Entity
 @Table(name = "scheduled_payments")
 @Getter

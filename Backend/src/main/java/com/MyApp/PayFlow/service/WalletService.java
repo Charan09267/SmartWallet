@@ -2,13 +2,16 @@ package com.MyApp.PayFlow.service;
 
 
 import com.MyApp.PayFlow.dto.response.WalletBalanceResponse;
+import com.MyApp.PayFlow.entity.OutboxEventEntity;
 import com.MyApp.PayFlow.entity.TransactionEntity;
 import com.MyApp.PayFlow.entity.UserEntity;
 import com.MyApp.PayFlow.entity.WalletEntity;
+import com.MyApp.PayFlow.entity.enums.OutboxStatus;
 import com.MyApp.PayFlow.entity.enums.TransactionStatus;
 import com.MyApp.PayFlow.entity.enums.TransactionType;
 import com.MyApp.PayFlow.events.PaymentEvent;
 import com.MyApp.PayFlow.exception.custom.IdempotencyConflictException;
+import com.MyApp.PayFlow.repo.OutboxEventRepository;
 import com.MyApp.PayFlow.repo.TransactionRepo;
 import com.MyApp.PayFlow.repo.UserRepository;
 import com.MyApp.PayFlow.repo.WalletRepo;
@@ -25,6 +28,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -36,7 +40,7 @@ public class WalletService {
     private final WalletRepo walletRepo;
     private final UserRepository userRepository;
     private final TransactionRepo transactionRepo;
-    private final ApplicationEventPublisher publisher;
+    private final OutboxEventRepository outboxEventRepository;
 
     private static final Logger log =
             LoggerFactory.getLogger(WalletService.class);
@@ -124,8 +128,16 @@ public class WalletService {
 
         transactionRepo.save(transaction);
 
-        publisher.publishEvent(new PaymentEvent(transaction.getId()));
+        // Create an outbox event in the same database transaction.
+        OutboxEventEntity event = new OutboxEventEntity();
 
+        event.setTransaction(transaction);
+        event.setEventType("WALLET_TOPUP");
+        event.setStatus(OutboxStatus.PENDING);
+        event.setRetryCount(0);
+        event.setNextAttemptAt(Instant.now());
+
+        outboxEventRepository.save(event);
         return transaction;
     }
 
