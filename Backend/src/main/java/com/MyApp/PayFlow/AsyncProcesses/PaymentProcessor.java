@@ -5,6 +5,7 @@ import com.MyApp.PayFlow.entity.TransactionEntity;
 import com.MyApp.PayFlow.entity.WalletEntity;
 import com.MyApp.PayFlow.entity.enums.OutboxStatus;
 import com.MyApp.PayFlow.entity.enums.TransactionStatus;
+import com.MyApp.PayFlow.events.OutboxClaim;
 import com.MyApp.PayFlow.events.PaymentEvent;
 import com.MyApp.PayFlow.repo.OutboxEventRepository;
 import com.MyApp.PayFlow.repo.TransactionRepo;
@@ -24,70 +25,42 @@ import java.util.UUID;
 public class PaymentProcessor {
 
     private final OutboxEventRepository outboxRepository;
-    private final TransactionRepo transactionRepo;
-    private final WalletRepo walletRepo;
 
     @Transactional
-    public void processPayment(UUID eventId) {
+    public void processPayment(OutboxClaim claim) {
 
         OutboxEventEntity event = outboxRepository
-                .findByIdForUpdate(eventId)
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Outbox event not found")
-                );
+                .findByIdForUpdate(claim.eventId())
+                .orElseThrow();
 
-        if (event.getStatus() == OutboxStatus.PROCESSED) {
+        // Reject stale workers.
+        if (event.getStatus() != OutboxStatus.PROCESSING
+                || !claim.claimToken().equals(event.getClaimToken())) {
             return;
         }
 
-        if (event.getStatus() != OutboxStatus.PROCESSING) {
-            return;
-        }
+        TransactionEntity tx = event.getTransaction();
 
-        TransactionEntity transaction = event.getTransaction();
-
-        // Idempotency safeguard.
-        if (transaction.getStatus() == TransactionStatus.COMPLETED) {
+        // Prevent duplicate wallet credit.
+        if (tx.getStatus() == TransactionStatus.COMPLETED) {
             event.setStatus(OutboxStatus.PROCESSED);
             event.setProcessedAt(Instant.now());
             event.setLockedUntil(null);
+            event.setClaimToken(null);
             return;
         }
 
-        if (transaction.getStatus() != TransactionStatus.PROCESSING) {
-            throw new IllegalStateException(
-                    "Transaction is not in PROCESSING state"
-            );
-        }
+        WalletEntity wallet = tx.getWallet();
 
-        if (!"WALLET_TOPUP".equals(event.getEventType())
-                || !"ADD_MONEY".equals(transaction.getReferenceType())) {
-            throw new IllegalStateException("Invalid top-up event");
-        }
-
-        WalletEntity wallet = walletRepo
-                .findByUserIdForUpdate(transaction.getUser().getId())
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Wallet not found")
-                );
-
-        // Credit wallet.
         wallet.setBalance(
-                wallet.getBalance().add(transaction.getAmount())
+                wallet.getBalance().add(tx.getAmount())
         );
 
-        walletRepo.save(wallet);
+        tx.setStatus(TransactionStatus.COMPLETED);
 
-        // Update transaction.
-        transaction.setStatus(TransactionStatus.COMPLETED);
-        transactionRepo.save(transaction);
-
-        // Mark outbox event as completed.
         event.setStatus(OutboxStatus.PROCESSED);
         event.setProcessedAt(Instant.now());
         event.setLockedUntil(null);
-        event.setLastError(null);
-
-        outboxRepository.save(event);
+        event.setClaimToken(null);
     }
 }

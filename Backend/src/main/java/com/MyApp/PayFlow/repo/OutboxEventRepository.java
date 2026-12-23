@@ -32,11 +32,7 @@ public interface OutboxEventRepository
     );
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("""
-        SELECT e
-        FROM OutboxEventEntity e
-        WHERE e.id = :id
-    """)
+    @Query("SELECT e FROM OutboxEventEntity e WHERE e.id = :id")
     Optional<OutboxEventEntity> findByIdForUpdate(
             @Param("id") UUID id
     );

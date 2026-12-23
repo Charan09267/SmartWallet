@@ -1,51 +1,72 @@
 package com.MyApp.PayFlow.service;
-
-import com.MyApp.PayFlow.AsyncProcesses.OutboxEventTask;
 import com.MyApp.PayFlow.AsyncProcesses.PaymentProcessor;
+import com.MyApp.PayFlow.events.OutboxClaim;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
-
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class OutboxWorker {
 
-    private static final int BATCH_SIZE = 6;
-
     private final OutboxEventService outboxEventService;
-    private final OutboxEventTask outboxEventTask;
+    private final PaymentProcessor paymentProcessor;
 
-    @Scheduled(fixedDelay = 5000)
-    public void processOutboxEvents() {
+    private volatile boolean running = true;
 
-        List<CompletableFuture<Void>> tasks =
-                new ArrayList<>();
+    @Async("outboxWorkerExecutor")
+    public void runWorker(int workerNumber) {
 
-        for (int i = 0; i < BATCH_SIZE; i++) {
+        log.info("Worker {} started", workerNumber);
 
-            Optional<UUID> claimed =
-                    outboxEventService.claimNextEvent();
+        while (running && !Thread.currentThread().isInterrupted()) {
 
-            if (claimed.isEmpty()) {
+            try {
+                Optional<OutboxClaim> claim =
+                        outboxEventService.claimNextEvent();
+
+                if (claim.isEmpty()) {
+                    Thread.sleep(500);
+                    continue;
+                }
+
+                OutboxClaim event = claim.get();
+
+                try {
+                    paymentProcessor.processPayment(event);
+
+                } catch (Exception exception) {
+
+                    log.error(
+                            "Failed to process event: {}",
+                            event.eventId(),
+                            exception
+                    );
+
+                    outboxEventService.recordFailure(
+                            event,
+                            exception
+                    );
+                }
+
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
                 break;
+
+            } catch (Exception exception) {
+                log.error("Worker {} encountered an error",
+                        workerNumber, exception);
+
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException interruptedException) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
-
-            tasks.add(
-                    outboxEventTask.process(claimed.get())
-            );
         }
-
-        // Wait until the current batch finishes.
-        CompletableFuture.allOf(
-                tasks.toArray(new CompletableFuture[0])
-        ).join();
     }
 }

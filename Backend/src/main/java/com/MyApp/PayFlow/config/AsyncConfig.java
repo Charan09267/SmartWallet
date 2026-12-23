@@ -9,16 +9,21 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 @EnableAsync
 public class AsyncConfig {
 
-    @Bean(name = "outboxTaskExecutor")
-    public ThreadPoolTaskExecutor outboxTaskExecutor() {
+    @Bean(name = "outboxWorkerExecutor")
+    public ThreadPoolTaskExecutor outboxWorkerExecutor() {
 
         ThreadPoolTaskExecutor executor =
                 new ThreadPoolTaskExecutor();
 
         executor.setCorePoolSize(6);
         executor.setMaxPoolSize(6);
-        executor.setQueueCapacity(20);
+
+        // No large queue of already-claimed events.
+        executor.setQueueCapacity(0);
+
         executor.setThreadNamePrefix("outbox-worker-");
+
+        executor.setWaitForTasksToCompleteOnShutdown(false);
 
         executor.initialize();
 

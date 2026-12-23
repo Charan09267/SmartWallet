@@ -59,4 +59,7 @@ public class OutboxEventEntity extends BaseEntity {
 
     @Column(name = "last_error", length = 1000)
     private String lastError;
+
+    @Column(name = "claim_token")
+    private UUID claimToken;
 }

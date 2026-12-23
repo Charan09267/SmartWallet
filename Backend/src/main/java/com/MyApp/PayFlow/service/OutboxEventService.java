@@ -4,15 +4,20 @@ import com.MyApp.PayFlow.entity.OutboxEventEntity;
 import com.MyApp.PayFlow.entity.TransactionEntity;
 import com.MyApp.PayFlow.entity.enums.OutboxStatus;
 import com.MyApp.PayFlow.entity.enums.TransactionStatus;
+import com.MyApp.PayFlow.events.OutboxClaim;
 import com.MyApp.PayFlow.repo.OutboxEventRepository;
 import com.MyApp.PayFlow.repo.TransactionRepo;
+import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityNotFoundException;
+import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -25,64 +30,64 @@ public class OutboxEventService {
     private final OutboxEventRepository outboxRepository;
     private final TransactionRepo transactionRepo;
 
-    // Claim the next available event.
+    @PersistenceContext
+    private EntityManager entityManager;
+
     @Transactional
-    public Optional<UUID> claimNextEvent() {
+    public Optional<OutboxClaim> claimNextEvent() {
 
         Instant now = Instant.now();
 
-        // First, look for pending events ready for processing.
-        Optional<OutboxEventEntity> event =
-                outboxRepository
-                        .findFirstByStatusAndNextAttemptAtLessThanEqualOrderByCreatedAtAsc(
-                                OutboxStatus.PENDING,
-                                now
-                        );
+        String sql = """
+        SELECT *
+        FROM outbox_events
+        WHERE
+            (status = 'PENDING' AND next_attempt_at <= :now)
+            OR
+            (status = 'PROCESSING' AND locked_until <= :now)
+        ORDER BY create_at ASC
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+        """;
 
-        // If none are available, look for expired processing leases.
-        if (event.isEmpty()) {
-            event = outboxRepository
-                    .findFirstByStatusAndLockedUntilLessThanEqualOrderByCreatedAtAsc(
-                            OutboxStatus.PROCESSING,
-                            now
-                    );
-        }
+        @SuppressWarnings("unchecked")
+        List<OutboxEventEntity> events = entityManager
+                .createNativeQuery(sql, OutboxEventEntity.class)
+                .setParameter("now", now)
+                .getResultList();
 
-        if (event.isEmpty()) {
+        if (events.isEmpty()) {
             return Optional.empty();
         }
 
-        OutboxEventEntity outboxEvent = event.get();
+        OutboxEventEntity event = events.get(0);
 
-        // Claim the event for 120 seconds.
-        outboxEvent.setStatus(OutboxStatus.PROCESSING);
-        outboxEvent.setLockedUntil(now.plusSeconds(120));
+        UUID claimToken = UUID.randomUUID();
 
-        outboxRepository.save(outboxEvent);
+        event.setStatus(OutboxStatus.PROCESSING);
+        event.setClaimToken(claimToken);
+        event.setLockedUntil(now.plusSeconds(120));
 
-        return Optional.of(outboxEvent.getId());
+        return Optional.of(
+                new OutboxClaim(event.getId(), claimToken)
+        );
     }
 
-
-    // Record a processing failure and schedule a retry.
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void recordFailure(UUID eventId, Exception exception) {
+    public void recordFailure(OutboxClaim claim, Exception exception) {
 
         OutboxEventEntity event = outboxRepository
-                .findByIdForUpdate(eventId)
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Outbox event not found")
-                );
+                .findByIdForUpdate(claim.eventId())
+                .orElseThrow();
 
-        // Do not overwrite a successfully processed event.
-        if (event.getStatus() == OutboxStatus.PROCESSED) {
+        // Ignore failures reported by a worker that no longer owns the event.
+        if (event.getStatus() != OutboxStatus.PROCESSING
+                || !claim.claimToken().equals(event.getClaimToken())) {
             return;
         }
 
         int retries = event.getRetryCount() + 1;
-
         event.setRetryCount(retries);
-        event.setLockedUntil(null);
 
         String error = exception.getMessage();
 
@@ -94,19 +99,18 @@ public class OutboxEventService {
                 error.substring(0, Math.min(error.length(), 1000))
         );
 
-        if (retries >= MAX_RETRIES) {
+        event.setLockedUntil(null);
+        event.setClaimToken(null);
 
-            // No more retries. Mark the event and transaction as failed.
+        if (retries >= 3) {
+
             event.setStatus(OutboxStatus.FAILED);
 
-            TransactionEntity transaction = event.getTransaction();
-            transaction.setStatus(TransactionStatus.FAILED);
-
-            transactionRepo.save(transaction);
+            TransactionEntity tx = event.getTransaction();
+            tx.setStatus(TransactionStatus.FAILED);
 
         } else {
 
-            // Retry after 10 seconds, then 20 seconds.
             event.setStatus(OutboxStatus.PENDING);
 
             long delaySeconds = 10L * (1L << (retries - 1));
@@ -115,7 +119,5 @@ public class OutboxEventService {
                     Instant.now().plusSeconds(delaySeconds)
             );
         }
-
-        outboxRepository.save(event);
     }
 }
