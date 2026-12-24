@@ -242,20 +242,42 @@ public class ScheduledPaymentProcessor {
                 .build();
     }
 
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordFailure(
             ExecutionClaim claim,
             Exception exception
     ) {
 
-        // 1. Lock the execution record in a separate transaction.
+        // 1. Find the parent payment ID.
+        UUID paymentId = executionRepository
+                .findScheduledPaymentIdByExecutionId(claim.executionId())
+                .orElse(null);
+
+        if (paymentId == null) {
+            return;
+        }
+
+        // 2. Lock the parent schedule first.
+        ScheduledPaymentEntity payment = paymentRepository
+                .findByIdForUpdate(paymentId)
+                .orElse(null);
+
+        if (payment == null) {
+            return;
+        }
+
+        // 3. Lock the execution second.
         ScheduledPaymentExecutionEntity execution =
                 executionRepository.findByIdForUpdate(claim.executionId())
                         .orElse(null);
 
-        // 2. Validate that this worker still owns the claim.
-        if (execution == null
-                || execution.getStatus() != ExecutionStatus.PROCESSING
+        if (execution == null) {
+            return;
+        }
+
+        // 4. Validate claim ownership.
+        if (execution.getStatus() != ExecutionStatus.PROCESSING
                 || !Objects.equals(
                 execution.getClaimToken(),
                 claim.claimToken()
@@ -270,7 +292,19 @@ public class ScheduledPaymentProcessor {
             return;
         }
 
-        // 3. Increment failed attempt count.
+        // 5. Do not retry if the parent schedule was cancelled.
+        if (payment.getStatus() != ScheduledPaymentStatus.ACTIVE) {
+
+            execution.setStatus(ExecutionStatus.CANCELLED);
+            execution.setClaimToken(null);
+            execution.setLockedUntil(null);
+            execution.setCompletedAt(Instant.now());
+            execution.setLastError("Parent scheduled payment is not active");
+
+            return;
+        }
+
+        // 6. Increment failed attempt count.
         int attempts = execution.getRetryCount() + 1;
         execution.setRetryCount(attempts);
 
@@ -284,12 +318,11 @@ public class ScheduledPaymentProcessor {
                 error.substring(0, Math.min(error.length(), 1000))
         );
 
+        // 7. Release the claim.
         execution.setClaimToken(null);
         execution.setLockedUntil(null);
 
-        ScheduledPaymentEntity payment = execution.getScheduledPayment();
-
-        // 4. Permanently fail after maximum attempts.
+        // 8. Permanently fail after maximum attempts.
         if (attempts >= MAX_ATTEMPTS) {
 
             execution.setStatus(ExecutionStatus.FAILED);
@@ -307,7 +340,7 @@ public class ScheduledPaymentProcessor {
 
         } else {
 
-            // 5. Schedule another attempt using exponential backoff.
+            // 9. Schedule retry using exponential backoff.
             execution.setStatus(ExecutionStatus.PENDING);
 
             long retryDelaySeconds = 30L * (1L << (attempts - 1));
@@ -325,5 +358,6 @@ public class ScheduledPaymentProcessor {
             );
         }
     }
+
 }
 
