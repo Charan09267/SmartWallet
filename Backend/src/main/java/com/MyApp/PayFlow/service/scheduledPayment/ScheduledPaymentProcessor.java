@@ -35,14 +35,34 @@ public class ScheduledPaymentProcessor {
     private final WalletRepo walletRepository;
     private final TransactionRepo transactionRepository;
     private final TransactionStatusService transactionStatusService;
+    private final ScheduledPaymentRepository paymentRepository;
 
     // Three total attempts: one initial attempt + two retries.
     private static final int MAX_ATTEMPTS = 3;
 
+
     @Transactional
     public void processClaim(ExecutionClaim claim) {
 
-        // 1. Lock the execution record.
+        // 1. Find the parent payment ID.
+        UUID paymentId = executionRepository
+                .findScheduledPaymentIdByExecutionId(claim.executionId())
+                .orElse(null);
+
+        if (paymentId == null) {
+            return;
+        }
+
+        // 2. Lock the parent schedule first.
+        ScheduledPaymentEntity payment = paymentRepository
+                .findByIdForUpdate(paymentId)
+                .orElse(null);
+
+        if (payment == null) {
+            return;
+        }
+
+        // 3. Lock the execution record second.
         ScheduledPaymentExecutionEntity execution =
                 executionRepository.findByIdForUpdate(claim.executionId())
                         .orElse(null);
@@ -51,7 +71,7 @@ public class ScheduledPaymentProcessor {
             return;
         }
 
-        // 2. Validate claim ownership and lease.
+        // 4. Validate claim ownership.
         if (execution.getStatus() != ExecutionStatus.PROCESSING
                 || !Objects.equals(
                 execution.getClaimToken(),
@@ -67,20 +87,19 @@ public class ScheduledPaymentProcessor {
             return;
         }
 
-        ScheduledPaymentEntity payment = execution.getScheduledPayment();
-
-        // 3. Check whether the parent schedule is still active.
+        // 5. Check whether the parent schedule is active.
         if (payment.getStatus() != ScheduledPaymentStatus.ACTIVE) {
 
             execution.setStatus(ExecutionStatus.CANCELLED);
-            execution.setCompletedAt(Instant.now());
             execution.setClaimToken(null);
             execution.setLockedUntil(null);
+            execution.setCompletedAt(Instant.now());
+            execution.setLastError("Parent scheduled payment is not active");
 
             return;
         }
 
-        // 4. Validate transfer amount.
+        // 6. Validate payment amount.
         BigDecimal amount = payment.getAmount();
 
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
@@ -89,7 +108,7 @@ public class ScheduledPaymentProcessor {
             );
         }
 
-        // 5. Lock wallets in a consistent order.
+        // 7. Get wallet IDs.
         UUID senderWalletId = payment.getSenderWallet().getId();
         UUID receiverWalletId = payment.getReceiverWallet().getId();
 
@@ -99,6 +118,7 @@ public class ScheduledPaymentProcessor {
             );
         }
 
+        // 8. Lock wallets in consistent UUID order.
         List<UUID> walletIds = Stream.of(
                         senderWalletId,
                         receiverWalletId
@@ -122,7 +142,7 @@ public class ScheduledPaymentProcessor {
         WalletEntity senderWallet = lockedWallets.get(senderWalletId);
         WalletEntity receiverWallet = lockedWallets.get(receiverWalletId);
 
-        // 6. Check sender balance.
+        // 9. Check sender balance.
         if (senderWallet.getBalance().compareTo(amount) < 0) {
 
             execution.setStatus(ExecutionStatus.FAILED);
@@ -131,7 +151,6 @@ public class ScheduledPaymentProcessor {
             execution.setClaimToken(null);
             execution.setLockedUntil(null);
 
-            // A failed recurring occurrence must not disable its schedule.
             if (payment.getScheduleType() == ScheduleType.ONE_TIME) {
                 payment.setStatus(ScheduledPaymentStatus.FAILED);
             }
@@ -144,7 +163,7 @@ public class ScheduledPaymentProcessor {
             return;
         }
 
-        // 7. Update wallet balances.
+        // 10. Update wallet balances.
         senderWallet.setBalance(
                 senderWallet.getBalance().subtract(amount)
         );
@@ -153,7 +172,7 @@ public class ScheduledPaymentProcessor {
                 receiverWallet.getBalance().add(amount)
         );
 
-        // 8. Create debit and credit transaction records.
+        // 11. Create debit and credit transactions.
         TransactionEntity debit = createTransaction(
                 senderWallet,
                 TransactionType.DEBIT,
@@ -171,7 +190,7 @@ public class ScheduledPaymentProcessor {
         List<TransactionEntity> savedTransactions =
                 transactionRepository.saveAll(List.of(debit, credit));
 
-        // 9. Record initial transaction statuses through the centralized service.
+        // 12. Record initial transaction history.
         transactionStatusService.recordCreation(
                 savedTransactions.get(0),
                 TransactionSource.SCHEDULED_PAYMENT,
@@ -184,7 +203,7 @@ public class ScheduledPaymentProcessor {
                 "Scheduled payment credit transaction created"
         );
 
-        // 10. Complete the execution.
+        // 13. Complete execution.
         Instant completedAt = Instant.now();
 
         execution.setStatus(ExecutionStatus.COMPLETED);

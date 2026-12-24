@@ -1,6 +1,7 @@
 package com.MyApp.PayFlow.repo;
 
 import com.MyApp.PayFlow.entity.ScheduledPaymentExecutionEntity;
+import com.MyApp.PayFlow.entity.enums.ExecutionStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -9,6 +10,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -50,5 +52,26 @@ public interface ScheduledPaymentExecutionRepository
     """)
     Optional<ScheduledPaymentExecutionEntity> findByIdForUpdate(
             @Param("executionId") UUID executionId
+    );
+
+    @Query("""
+    SELECT e.scheduledPayment.id
+    FROM ScheduledPaymentExecutionEntity e
+    WHERE e.id = :executionId
+""")
+    Optional<UUID> findScheduledPaymentIdByExecutionId(
+            @Param("executionId") UUID executionId
+    );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+    SELECT e
+    FROM ScheduledPaymentExecutionEntity e
+    WHERE e.scheduledPayment.id = :paymentId
+      AND e.status IN :statuses
+""")
+    List<ScheduledPaymentExecutionEntity> findByPaymentIdAndStatusesForUpdate(
+            @Param("paymentId") UUID paymentId,
+            @Param("statuses") Collection<ExecutionStatus> statuses
     );
 }
