@@ -3,8 +3,7 @@ package com.MyApp.PayFlow.entity;
 import com.MyApp.PayFlow.entity.enums.TransactionStatus;
 import com.MyApp.PayFlow.entity.enums.TransactionType;
 import jakarta.persistence.*;
-import lombok.Getter;
-import lombok.Setter;
+import lombok.*;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -18,6 +17,9 @@ import java.util.UUID;
 )
 @Getter
 @Setter
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
 public class TransactionEntity extends BaseEntity{
 
     @Id

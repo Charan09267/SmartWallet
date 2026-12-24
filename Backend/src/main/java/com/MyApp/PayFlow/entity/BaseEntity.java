@@ -14,7 +14,7 @@ import java.time.Instant;
 @Setter
 public abstract class BaseEntity {
 
-    @Column(name = "create_at", nullable = false)
+    @Column(name = "create_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
     @Column(name = "updated_at")

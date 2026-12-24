@@ -1,6 +1,7 @@
 package com.MyApp.PayFlow.entity;
 
 
+import com.MyApp.PayFlow.entity.enums.RecurrenceFrequency;
 import com.MyApp.PayFlow.entity.enums.ScheduleType;
 import com.MyApp.PayFlow.entity.enums.ScheduledPaymentStatus;
 import jakarta.persistence.*;
@@ -23,19 +24,19 @@ public class ScheduledPaymentEntity extends BaseEntity {
     @GeneratedValue
     private UUID id;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "sender_id", nullable = false)
     private UserEntity sender;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "sender_wallet_id", nullable = false)
     private WalletEntity senderWallet;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "receiver_id", nullable = false)
     private UserEntity receiver;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "receiver_wallet_id", nullable = false)
     private WalletEntity receiverWallet;
 
@@ -45,9 +46,11 @@ public class ScheduledPaymentEntity extends BaseEntity {
     private String message;
 
     @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
     private ScheduledPaymentStatus status;
 
     @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
     private ScheduleType scheduleType;
 
     private Instant scheduledAt;
@@ -56,10 +59,12 @@ public class ScheduledPaymentEntity extends BaseEntity {
 
     private Instant nextExecution;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "recurrence_frequency")
+    private RecurrenceFrequency recurrenceFrequency;
 
-    @Builder.Default
-    @Column(nullable = false)
-    private Integer retryCount = 0;
+    @Column(name = "time_zone", length = 50)
+    private String timeZone;
 
     @Version
     private int version;

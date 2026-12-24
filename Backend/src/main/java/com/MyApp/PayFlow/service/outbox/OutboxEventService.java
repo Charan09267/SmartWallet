@@ -1,4 +1,4 @@
-package com.MyApp.PayFlow.service;
+package com.MyApp.PayFlow.service.outbox;
 
 import com.MyApp.PayFlow.entity.OutboxEventEntity;
 import com.MyApp.PayFlow.entity.TransactionEntity;
@@ -8,7 +8,6 @@ import com.MyApp.PayFlow.events.OutboxClaim;
 import com.MyApp.PayFlow.repo.OutboxEventRepository;
 import com.MyApp.PayFlow.repo.TransactionRepo;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.EntityNotFoundException;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -16,7 +15,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;

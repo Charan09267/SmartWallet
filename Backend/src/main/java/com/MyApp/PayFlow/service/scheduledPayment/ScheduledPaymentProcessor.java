@@ -2,11 +2,12 @@
 package com.MyApp.PayFlow.service.scheduledPayment;
 
 import com.MyApp.PayFlow.entity.ScheduledPaymentEntity;
+import com.MyApp.PayFlow.entity.ScheduledPaymentExecutionEntity;
 import com.MyApp.PayFlow.entity.TransactionEntity;
 import com.MyApp.PayFlow.entity.WalletEntity;
-import com.MyApp.PayFlow.entity.enums.ScheduledPaymentStatus;
-import com.MyApp.PayFlow.entity.enums.TransactionStatus;
-import com.MyApp.PayFlow.entity.enums.TransactionType;
+import com.MyApp.PayFlow.entity.enums.*;
+import com.MyApp.PayFlow.events.ExecutionClaim;
+import com.MyApp.PayFlow.repo.ScheduledPaymentExecutionRepository;
 import com.MyApp.PayFlow.repo.ScheduledPaymentRepository;
 import com.MyApp.PayFlow.repo.TransactionRepo;
 import com.MyApp.PayFlow.repo.WalletRepo;
@@ -17,167 +18,247 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.*;
+import java.util.stream.Stream;
 
 @Service
-@Slf4j
 @RequiredArgsConstructor
+@Slf4j
 public class ScheduledPaymentProcessor {
+
+    private final ScheduledPaymentExecutionRepository executionRepository;
+    private final WalletRepo walletRepository;
+    private final TransactionRepo transactionRepository;
 
     private static final int MAX_RETRIES = 3;
 
-    private final ScheduledPaymentRepository scheduledPaymentRepository;
-    private final TransactionRepo transactionRepo;
-    private final WalletRepo walletRepo;
 
-    /**
-     * Executes one scheduled payment atomically.
-     *
-     * If a database operation fails, the exception is allowed to escape
-     * so Spring rolls back the complete payment transaction.
-     */
     @Transactional
-    public void processPayment(java.util.UUID paymentId) {
+    public void processClaim(ExecutionClaim claim) {
 
-        ScheduledPaymentEntity payment =
-                scheduledPaymentRepository.findById(paymentId)
-                        .orElseThrow(() ->
-                                new EntityNotFoundException(
-                                        "Scheduled payment not found: " + paymentId
-                                )
-                        );
+        // 1. Lock the execution record.
+        ScheduledPaymentExecutionEntity execution =
+                executionRepository.findByIdForUpdate(claim.executionId())
+                        .orElse(null);
 
-        // Prevent reprocessing payments that have already finished.
-        if (payment.getStatus() != ScheduledPaymentStatus.ACTIVE) {
-            log.info(
-                    "Skipping payment because it is not ACTIVE. paymentId={}, status={}",
-                    paymentId,
-                    payment.getStatus()
+        if (execution == null) {
+            return;
+        }
+
+        // 2. Validate ownership.
+        if (execution.getStatus() != ExecutionStatus.PROCESSING
+                || !Objects.equals(
+                execution.getClaimToken(),
+                claim.claimToken()
+        )
+                || execution.getLockedUntil() == null
+                || !execution.getLockedUntil().isAfter(Instant.now())) {
+
+            log.warn(
+                    "Ignoring stale claim for execution {}",
+                    claim.executionId()
             );
             return;
         }
 
-        WalletEntity senderWallet = payment.getSenderWallet();
-        WalletEntity receiverWallet = payment.getReceiverWallet();
+        ScheduledPaymentEntity payment = execution.getScheduledPayment();
 
-        // Insufficient funds are treated as a permanent failure here.
-        // Change this policy if your application should retry later.
-        if (senderWallet.getBalance().compareTo(payment.getAmount()) < 0) {
-            payment.setStatus(ScheduledPaymentStatus.FAILED);
-            scheduledPaymentRepository.save(payment);
-
-            log.warn("Payment failed due to insufficient funds. paymentId={}", paymentId);
+        if (payment.getStatus() != ScheduledPaymentStatus.ACTIVE) {
+            execution.setStatus(ExecutionStatus.CANCELLED);
+            execution.setClaimToken(null);
+            execution.setLockedUntil(null);
             return;
         }
 
-        // Update both wallet balances within the same database transaction.
+        // 3. Lock wallets in a consistent order.
+        UUID senderWalletId = payment.getSenderWallet().getId();
+        UUID receiverWalletId = payment.getReceiverWallet().getId();
+
+        if (senderWalletId.equals(receiverWalletId)) {
+            throw new IllegalStateException(
+                    "Sender and receiver cannot use the same wallet"
+            );
+        }
+
+        List<UUID> walletIds = Stream.of(
+                        senderWalletId,
+                        receiverWalletId
+                )
+                .sorted()
+                .toList();
+
+        Map<UUID, WalletEntity> lockedWallets = new HashMap<>();
+
+        for (UUID walletId : walletIds) {
+            WalletEntity wallet = walletRepository
+                    .findByIdForUpdate(walletId)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Wallet not found: " + walletId
+                    ));
+
+            lockedWallets.put(walletId, wallet);
+        }
+
+        WalletEntity senderWallet = lockedWallets.get(senderWalletId);
+        WalletEntity receiverWallet = lockedWallets.get(receiverWalletId);
+
+        // 4. Validate balance.
+        BigDecimal amount = payment.getAmount();
+
+        if (senderWallet.getBalance().compareTo(amount) < 0) {
+
+            execution.setStatus(ExecutionStatus.FAILED);
+            execution.setLastError("Insufficient wallet balance");
+            execution.setCompletedAt(Instant.now());
+            execution.setClaimToken(null);
+            execution.setLockedUntil(null);
+
+            // A failed recurring occurrence must not disable its schedule.
+            if (payment.getScheduleType() == ScheduleType.ONE_TIME) {
+                payment.setStatus(ScheduledPaymentStatus.FAILED);
+            }
+
+            return;
+        }
+
+        // 5. Update wallet balances.
         senderWallet.setBalance(
-                senderWallet.getBalance().subtract(payment.getAmount())
+                senderWallet.getBalance().subtract(amount)
         );
 
         receiverWallet.setBalance(
-                receiverWallet.getBalance().add(payment.getAmount())
+                receiverWallet.getBalance().add(amount)
         );
 
-        walletRepo.save(senderWallet);
-        walletRepo.save(receiverWallet);
-
-        // Create the sender's debit transaction.
-        TransactionEntity debitTx = createTransaction(
+        // 6. Create financial transaction records.
+        TransactionEntity debit = createTransaction(
                 payment,
-                payment.getSender(),
                 senderWallet,
-                TransactionType.DEBIT
+                TransactionType.DEBIT,
+                amount,
+                execution.getId()
         );
 
-        transactionRepo.save(debitTx);
-
-        // Create the receiver's credit transaction.
-        TransactionEntity creditTx = createTransaction(
+        TransactionEntity credit = createTransaction(
                 payment,
-                payment.getReceiver(),
                 receiverWallet,
-                TransactionType.CREDIT
+                TransactionType.CREDIT,
+                amount,
+                execution.getId()
         );
 
-        transactionRepo.save(creditTx);
+        transactionRepository.saveAll(List.of(debit, credit));
 
-        // Mark the payment completed only after all payment operations succeed.
-        payment.setLastExecuted(Instant.now());
-        payment.setStatus(ScheduledPaymentStatus.COMPLETED);
+        // 7. Complete execution.
+        Instant completedAt = Instant.now();
 
-        scheduledPaymentRepository.save(payment);
+        execution.setStatus(ExecutionStatus.COMPLETED);
+        execution.setCompletedAt(completedAt);
+        execution.setLastError(null);
+        execution.setClaimToken(null);
+        execution.setLockedUntil(null);
 
-        log.info("Scheduled payment completed. paymentId={}", paymentId);
+        payment.setLastExecuted(completedAt);
+
+        if (payment.getScheduleType() == ScheduleType.ONE_TIME) {
+            payment.setStatus(ScheduledPaymentStatus.COMPLETED);
+        }
+
+        log.info(
+                "Successfully processed scheduled payment execution {}",
+                execution.getId()
+        );
     }
 
-    /**
-     * Creates a transaction record associated with a scheduled payment.
-     */
     private TransactionEntity createTransaction(
             ScheduledPaymentEntity payment,
-            com.MyApp.PayFlow.entity.UserEntity user,
             WalletEntity wallet,
-            TransactionType type
+            TransactionType type,
+            BigDecimal amount,
+            UUID executionId
     ) {
-        TransactionEntity transaction = new TransactionEntity();
-
-        transaction.setUser(user);
-        transaction.setWallet(wallet);
-        transaction.setAmount(payment.getAmount());
-        transaction.setType(type);
-        transaction.setStatus(TransactionStatus.COMPLETED);
-        transaction.setReferenceType("SCHEDULED_PAYMENT");
-        transaction.setReferenceId(payment.getId());
-
-        return transaction;
+        return TransactionEntity.builder()
+                .user(wallet.getUser())
+                .wallet(wallet)
+                .type(type)
+                .amount(amount)
+                .status(TransactionStatus.COMPLETED)
+                .referenceType("SCHEDULED_PAYMENT_EXECUTION")
+                .referenceId(executionId)
+                .build();
     }
 
-    /**
-     * Records a failed execution attempt in a separate transaction.
-     * This method is called only after the payment transaction has failed.
-     */
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void recordFailure(java.util.UUID paymentId) {
+    public void recordFailure(ExecutionClaim claim, Exception exception) {
 
-        ScheduledPaymentEntity payment =
-                scheduledPaymentRepository.findById(paymentId)
-                        .orElseThrow(() ->
-                                new EntityNotFoundException(
-                                        "Scheduled payment not found: " + paymentId
-                                )
-                        );
+        ScheduledPaymentExecutionEntity execution =
+                executionRepository.findByIdForUpdate(claim.executionId())
+                        .orElse(null);
 
-        // Do not change a payment that has already reached a terminal state.
-        if (payment.getStatus() != ScheduledPaymentStatus.ACTIVE) {
+        if (execution == null
+                || execution.getStatus() != ExecutionStatus.PROCESSING
+                || !Objects.equals(
+                execution.getClaimToken(),
+                claim.claimToken()
+        )) {
             return;
         }
 
-        int retryCount = payment.getRetryCount() == null
-                ? 0
-                : payment.getRetryCount();
+        int retries = execution.getRetryCount() + 1;
+        execution.setRetryCount(retries);
 
-        retryCount++;
-        payment.setRetryCount(retryCount);
+        String error = exception.getMessage();
 
-        if (retryCount >= MAX_RETRIES) {
-            payment.setStatus(ScheduledPaymentStatus.FAILED);
-
-            log.error(
-                    "Payment marked FAILED after {} attempts. paymentId={}",
-                    retryCount,
-                    paymentId
-            );
-        } else {
-            log.warn(
-                    "Payment will be retried. paymentId={}, attempt={}/{}",
-                    paymentId,
-                    retryCount,
-                    MAX_RETRIES
-            );
+        if (error == null || error.isBlank()) {
+            error = exception.getClass().getSimpleName();
         }
 
-        scheduledPaymentRepository.save(payment);
-    }
-}
+        execution.setLastError(
+                error.substring(0, Math.min(error.length(), 1000))
+        );
 
+        execution.setClaimToken(null);
+        execution.setLockedUntil(null);
+
+        if (retries >= MAX_RETRIES) {
+
+            execution.setStatus(ExecutionStatus.FAILED);
+            execution.setCompletedAt(Instant.now());
+
+            ScheduledPaymentEntity payment = execution.getScheduledPayment();
+
+            if (payment.getScheduleType() == ScheduleType.ONE_TIME) {
+                payment.setStatus(ScheduledPaymentStatus.FAILED);
+            }
+
+            log.error(
+                    "Execution {} permanently failed after {} attempts",
+                    execution.getId(),
+                    retries
+            );
+
+        } else {
+
+            execution.setStatus(ExecutionStatus.PENDING);
+
+            long retryDelaySeconds = 30L * (1L << (retries - 1));
+
+            execution.setNextAttemptAt(
+                    Instant.now().plusSeconds(retryDelaySeconds)
+            );
+
+            log.warn(
+                    "Execution {} failed. Retry {}/{} scheduled after {} seconds",
+                    execution.getId(),
+                    retries,
+                    MAX_RETRIES,
+                    retryDelaySeconds
+            );
+        }
+    }
+
+
+}

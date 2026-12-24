@@ -1,4 +1,4 @@
-package com.MyApp.PayFlow.config;
+package com.MyApp.PayFlow.component;
 
 import com.MyApp.PayFlow.entity.UserEntity;
 import com.MyApp.PayFlow.entity.WalletEntity;

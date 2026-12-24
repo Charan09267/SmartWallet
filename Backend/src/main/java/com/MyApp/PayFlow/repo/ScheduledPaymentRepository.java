@@ -6,6 +6,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -29,5 +30,23 @@ public interface ScheduledPaymentRepository extends JpaRepository<ScheduledPayme
     // Optional: filter by date range
     Page<ScheduledPaymentEntity> findBySenderAndScheduledAtBetweenOrderByScheduledAtDesc(
             UserEntity sender, Instant from, Instant to, Pageable pageable
+    );
+
+    @Query(
+            value = """
+        SELECT *
+        FROM scheduled_payments
+        WHERE status = 'ACTIVE'
+          AND next_execution IS NOT NULL
+          AND next_execution <= :now
+        ORDER BY next_execution ASC
+        LIMIT :batchSize
+        FOR UPDATE SKIP LOCKED
+        """,
+            nativeQuery = true
+    )
+    List<ScheduledPaymentEntity> findDueSchedules(
+            @Param("now") Instant now,
+            @Param("batchSize") int batchSize
     );
 }

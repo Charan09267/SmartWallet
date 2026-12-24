@@ -22,4 +22,10 @@ public interface WalletRepo extends JpaRepository<WalletEntity, UUID> {
     Optional<WalletEntity> findByUserIdForUpdate(
             @Param("userId") UUID userId
     );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT w FROM WalletEntity w WHERE w.id = :id")
+    Optional<WalletEntity> findByIdForUpdate(@Param("id") UUID id);
+
+
 }

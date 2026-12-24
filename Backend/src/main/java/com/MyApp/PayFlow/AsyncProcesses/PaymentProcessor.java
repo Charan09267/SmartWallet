@@ -25,6 +25,7 @@ import java.util.UUID;
 public class PaymentProcessor {
 
     private final OutboxEventRepository outboxRepository;
+    private final WalletRepo walletRepo;
 
     @Transactional
     public void processPayment(OutboxClaim claim) {
@@ -50,7 +51,11 @@ public class PaymentProcessor {
             return;
         }
 
-        WalletEntity wallet = tx.getWallet();
+        WalletEntity wallet = walletRepo
+                .findByIdForUpdate(tx.getWallet().getId())
+                .orElseThrow(() ->
+                        new EntityNotFoundException("Wallet not found")
+                );
 
         wallet.setBalance(
                 wallet.getBalance().add(tx.getAmount())

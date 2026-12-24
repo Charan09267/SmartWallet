@@ -1,4 +1,4 @@
-package com.MyApp.PayFlow.service;
+package com.MyApp.PayFlow.service.outbox;
 import com.MyApp.PayFlow.AsyncProcesses.PaymentProcessor;
 import com.MyApp.PayFlow.events.OutboxClaim;
 import lombok.RequiredArgsConstructor;

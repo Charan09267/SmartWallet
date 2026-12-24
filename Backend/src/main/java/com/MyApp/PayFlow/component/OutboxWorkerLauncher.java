@@ -1,6 +1,6 @@
-package com.MyApp.PayFlow.config;
+package com.MyApp.PayFlow.component;
 
-import com.MyApp.PayFlow.service.OutboxWorker;
+import com.MyApp.PayFlow.service.outbox.OutboxWorker;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;

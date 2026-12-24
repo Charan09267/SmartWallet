@@ -1,4 +1,4 @@
-package com.MyApp.PayFlow.config;
+package com.MyApp.PayFlow.component;
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
