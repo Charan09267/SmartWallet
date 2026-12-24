@@ -11,6 +11,7 @@ import com.MyApp.PayFlow.repo.ScheduledPaymentExecutionRepository;
 import com.MyApp.PayFlow.repo.ScheduledPaymentRepository;
 import com.MyApp.PayFlow.repo.TransactionRepo;
 import com.MyApp.PayFlow.repo.WalletRepo;
+import com.MyApp.PayFlow.service.TransactionStatusHistoryService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,6 +32,7 @@ public class ScheduledPaymentProcessor {
     private final ScheduledPaymentExecutionRepository executionRepository;
     private final WalletRepo walletRepository;
     private final TransactionRepo transactionRepository;
+    private final TransactionStatusHistoryService historyService;
 
     private static final int MAX_RETRIES = 3;
 
@@ -150,6 +152,24 @@ public class ScheduledPaymentProcessor {
         );
 
         transactionRepository.saveAll(List.of(debit, credit));
+
+        historyService.recordStatusChange(
+                debit,
+                TransactionSource.SCHEDULED_PAYMENT,
+                null,
+                TransactionStatus.COMPLETED,
+                TransactionStatusEventType.CREATED,
+                "Scheduled payment debit transaction created"
+        );
+
+        historyService.recordStatusChange(
+                credit,
+                TransactionSource.SCHEDULED_PAYMENT,
+                null,
+                TransactionStatus.COMPLETED,
+                TransactionStatusEventType.CREATED,
+                "Scheduled payment credit transaction created"
+        );
 
         // 7. Complete execution.
         Instant completedAt = Instant.now();
