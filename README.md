@@ -218,8 +218,6 @@ stateDiagram-v2
 
 ## API Reference
 
-> *Document exact request/response DTOs, query params, and error schemas from your final controller implementations.*
-
 ### Public & Authentication
 
 | Method | Endpoint | Description |
