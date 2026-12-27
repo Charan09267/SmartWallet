@@ -14,7 +14,7 @@ import java.util.UUID;
         indexes = {
                 @Index(
                         name = "idx_transaction_history",
-                        columnList = "transaction_id, created_at"
+                        columnList = "transaction_id, create_at"
                 )
         }
 )

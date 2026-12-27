@@ -7,9 +7,9 @@ import com.MyApp.PayFlow.entity.TransactionEntity;
 import com.MyApp.PayFlow.entity.UserEntity;
 import com.MyApp.PayFlow.entity.WalletEntity;
 import com.MyApp.PayFlow.entity.enums.OutboxStatus;
+import com.MyApp.PayFlow.entity.enums.TransactionSource;
 import com.MyApp.PayFlow.entity.enums.TransactionStatus;
 import com.MyApp.PayFlow.entity.enums.TransactionType;
-import com.MyApp.PayFlow.events.PaymentEvent;
 import com.MyApp.PayFlow.exception.custom.IdempotencyConflictException;
 import com.MyApp.PayFlow.repo.OutboxEventRepository;
 import com.MyApp.PayFlow.repo.TransactionRepo;
@@ -19,7 +19,6 @@ import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Recover;
@@ -41,6 +40,7 @@ public class WalletService {
     private final UserRepository userRepository;
     private final TransactionRepo transactionRepo;
     private final OutboxEventRepository outboxEventRepository;
+    private final TransactionStatusService transactionStatusService;
 
     private static final Logger log =
             LoggerFactory.getLogger(WalletService.class);
@@ -154,6 +154,7 @@ public class WalletService {
      * @param idempotencyKey key used to identify duplicate requests
      * @return the sender's completed debit transaction
      */
+
     @Retryable(
             retryFor = ObjectOptimisticLockingFailureException.class,
             maxAttempts = 3,
@@ -189,11 +190,7 @@ public class WalletService {
                 .orElseThrow(() ->
                         new EntityNotFoundException("Receiver not found"));
 
-        /*
-         * Lock both wallets in a consistent order.
-         * This reduces deadlocks when two users transfer
-         * money to each other simultaneously.
-         */
+        // Lock both wallets in a consistent order.
         UUID firstUserId;
         UUID secondUserId;
 
@@ -277,7 +274,14 @@ public class WalletService {
 
         transactionRepo.saveAndFlush(senderTx);
 
-        // Update balances.
+        // Record initial debit transaction status.
+        transactionStatusService.recordCreation(
+                senderTx,
+                TransactionSource.NORMAL,
+                "Debit transaction created for wallet transfer"
+        );
+
+        // Update wallet balances.
         senderWallet.setBalance(
                 senderWallet.getBalance().subtract(amount));
 
@@ -287,9 +291,13 @@ public class WalletService {
         walletRepo.save(senderWallet);
         walletRepo.save(receiverWallet);
 
-        // Complete debit transaction.
-        senderTx.setStatus(TransactionStatus.COMPLETED);
-        transactionRepo.save(senderTx);
+        // Complete debit transaction and record status change.
+        transactionStatusService.changeStatus(
+                senderTx,
+                TransactionStatus.COMPLETED,
+                TransactionSource.NORMAL,
+                "Debit transaction completed successfully"
+        );
 
         // Create receiver credit transaction.
         TransactionEntity receiverTx = new TransactionEntity();
@@ -302,13 +310,23 @@ public class WalletService {
         receiverTx.setReferenceType("WALLET_TRANSFER");
         receiverTx.setReferenceId(sender.getId());
 
-        transactionRepo.save(receiverTx);
+        transactionRepo.saveAndFlush(receiverTx);
 
-        log.info("Wallet transfer completed. Transaction ID: {}",
-                senderTx.getId());
+        // Record initial credit transaction status.
+        transactionStatusService.recordCreation(
+                receiverTx,
+                TransactionSource.NORMAL,
+                "Credit transaction created for wallet transfer"
+        );
+
+        log.info(
+                "Wallet transfer completed. Transaction ID: {}",
+                senderTx.getId()
+        );
 
         return senderTx;
     }
+
     /**
      * Handles a transfer after all configured optimistic-lock retries fail.
      *

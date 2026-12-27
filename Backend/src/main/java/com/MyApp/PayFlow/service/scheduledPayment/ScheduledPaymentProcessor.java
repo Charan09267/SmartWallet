@@ -76,7 +76,7 @@ public class ScheduledPaymentProcessor {
                 || !Objects.equals(
                 execution.getClaimToken(),
                 claim.claimToken()
-        )
+                )
                 || execution.getLockedUntil() == null
                 || !execution.getLockedUntil().isAfter(Instant.now())) {
 

@@ -54,4 +54,5 @@ public class ScheduledPaymentClaimService {
         // Dirty checking persists the modified entities at transaction commit.
         return claims;
     }
+
 }
